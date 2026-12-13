@@ -57,6 +57,14 @@ is_host_library() {
 		# glibc / dynamic loader
 		ld-linux*|libc.so.*|libm.so.*|libmvec.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libresolv.so.*|libutil.so.*|libnsl.so.*|libanl.so.*|libthread_db.so.*)
 			return 0 ;;
+		# C++/compiler runtime and zlib: host-provided. Mesa/LLVM drivers on
+		# newer distros are built against the host libstdc++/libgcc (and link
+		# host zlib). Bundling Ubuntu 22.04's older copies shadows them and
+		# makes OpenGL init fail on e.g. Arch + Mesa 26 ("Couldn't find
+		# matching GLX visual" / "Could not get EGL display"). Both are on the
+		# AppImage excludelist for this reason.
+		libstdc++.so.*|libgcc_s.so.*|libz.so.*)
+			return 0 ;;
 		# Mesa / OpenGL / EGL / Vulkan / GPU drivers -- MUST stay on the host
 		libGL.so.*|libGLU.so.*|libEGL.so.*|libGLX.so.*|libGLdispatch.so.*|libOpenGL.so.*|libglapi.so.*|libgbm.so.*|libdrm.so.*|libvulkan.so.*|libGLESv2.so.*|libGLESv1_CM.so.*)
 			return 0 ;;

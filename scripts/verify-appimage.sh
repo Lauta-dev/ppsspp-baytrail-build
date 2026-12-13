@@ -63,6 +63,14 @@ fi
 echo "OK: no Mesa, OpenGL, EGL, Vulkan or DRI drivers are bundled (host graphics stack is used)"
 
 echo
+echo "=== Forbidden host-runtime libraries check ==="
+FORBIDDEN_RUNTIME='^(libstdc\+\+\.so|libgcc_s\.so|libz\.so)'
+if find "$ROOT/usr/lib" -maxdepth 1 -type f -printf '%f\n' | grep -Eq "$FORBIDDEN_RUNTIME"; then
+	fail "libstdc++/libgcc_s/libz must be host-provided (AppImage excludelist); bundling them breaks Mesa/LLVM drivers on newer distros"
+fi
+echo "OK: libstdc++, libgcc_s and zlib are not bundled (host C++ runtime/zlib is used by Mesa/LLVM)"
+
+echo
 echo "=== Version check from inside the AppImage ==="
 VERSION_OUT="$("$ROOT/AppRun" --version)"
 echo "AppRun --version: $VERSION_OUT" | tee "$LOGDIR/appimage-version.log"

@@ -190,12 +190,18 @@ Name: `PPSSPP-1.16.6-BayTrail-x86_64.AppImage`.
 - `AppRun` prepends `usr/lib` to `LD_LIBRARY_PATH` and execs `PPSSPPSDL`.
 - Desktop file and `ppsspp.png` icon come from upstream packaging metadata/icon.
 - `linuxdeploy` is **not** used; bundling is explicit so no Mesa/ICD can slip in.
-- Bundled: PPSSPP, SDL2/SDL2_ttf and their non-host dependencies, C++ runtime,
-  PNG/zlib and similar application libraries (exact list is emitted by CI).
+- Bundled: PPSSPP, SDL2/SDL2_ttf and libpng (exact list is emitted by CI).
 - Host-provided by design: Mesa/OpenGL/EGL/Vulkan/DRM/GBM and DRI drivers,
   X11/Wayland clients, ALSA/Pulse/PipeWire, fontconfig/freetype/harfbuzz,
-  glibc and desktop base libraries. This follows the requirement to use the
-  host graphics stack.
+  glibc, **libstdc++/libgcc_s**, **zlib** and desktop base libraries. Mesa and
+  LLVM on the host are built against the host C++ runtime; bundling Ubuntu
+  22.04's older copies shadows it and broke OpenGL/EGL on Arch + Mesa 26
+  (`Couldn't find matching GLX visual` / `Could not get EGL display`). The
+  AppImage excludelist marks `libstdc++.so.6`, `libgcc_s.so.1` and
+  `libz.so.1` as host-provided for this reason, and CI now rejects them.
+- Consequence: the host must provide glibc >= 2.35 and libstdc++ with
+  `GLIBCXX_3.4.30` or newer (Ubuntu 22.04+, current Arch/Fedora). This is
+  already implied by the glibc baseline.
 - `appimagetool` is pinned to release `1.9.1`, SHA-256
   `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`.
 - The AppImage is built from an Ubuntu 22.04 build (glibc 2.35 symbol baseline),

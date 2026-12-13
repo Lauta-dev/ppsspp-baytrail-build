@@ -52,6 +52,16 @@ chmod +x PPSSPP-1.16.6-BayTrail-x86_64.AppImage
 If FUSE is unavailable, use `--appimage-extract-and-run` or extract it:
 `./PPSSPP-1.16.6-BayTrail-x86_64.AppImage --appimage-extract`.
 
+### If an earlier build crashed at startup
+
+PPSSPP records `FailedGraphicsBackends = OPENGL` in
+`~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini` when a run dies before its first 10
+frames. A later run then refuses OpenGL without retrying it. If you tested the
+earlier AppImage that failed with `Couldn't find matching GLX visual`, remove
+that line (or delete `ppsspp.ini`) before launching the fixed build. A fresh
+profile also works. This is upstream crash-recovery behavior, not a backend
+fallback.
+
 ## What CI validates
 
 - upstream tag/commit, CMake option names and `GPUBackend::OPENGL = 0`;
@@ -73,8 +83,11 @@ results. Physical N2807 gameplay/performance testing remains a user-side test.
 ## Runtime expectations
 
 The AppImage uses the host graphics/audio/font stack, as required. A normal
-x86_64 Linux desktop with glibc >= 2.35, X11/Wayland, OpenGL and ALSA/PulseAudio
-is expected. No Mesa or GPU driver is bundled; Mesa 26.3.1 reports OpenGL 4.2
+x86_64 Linux desktop with glibc >= 2.35, libstdc++ >= `GLIBCXX_3.4.30`,
+X11/Wayland, OpenGL and ALSA/PulseAudio is expected. `libstdc++`, `libgcc_s`
+and `zlib` are deliberately **not** bundled: Mesa/LLVM on newer distros are
+built against the host C++ runtime, and bundling older copies breaks driver
+loading. No Mesa or GPU driver is bundled; Mesa 26.3.1 reports OpenGL 4.2
 on the target Bay Trail GPU. PPSSPP's OpenGL backend needs a much lower level,
 so the host stack is sufficient in principle; actual gameplay is for the owner
 to verify.
