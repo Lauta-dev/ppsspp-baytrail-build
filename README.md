@@ -69,7 +69,14 @@ fallback.
 - Release build, `PPSSPPSDL --version`, and `PPSSPPUnitTest ALL`;
 - AppImage x86-64 identity, SHA-256, executable permissions and extracted payload;
 - `ldd` dependency closure and absence of bundled Mesa/OpenGL/Vulkan/DRI drivers;
+- absence of bundled `libstdc++`, `libgcc_s` and `zlib` (host-provided);
 - OpenGL startup under Xvfb with Mesa llvmpipe (software GL, not the N2807 GPU).
+
+The built AppImage was also started manually on the target Celeron N2807 and
+reached `NativeInitGraphics completed` with `Mesa Intel(R) HD Graphics (BYT)`
+OpenGL 4.2. That physical test found and fixed a host-runtime bundling bug that
+CI alone could not reproduce. Actual game rendering, audio, input, saves and
+performance measurements on the N2807 are still pending.
 
 The source is cloned fresh on every run, but compiled objects are reused through
 `ccache` + `actions/cache` when the tag, workflow and scripts are unchanged, so

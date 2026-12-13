@@ -217,8 +217,10 @@ Name: `PPSSPP-1.16.6-BayTrail-x86_64.AppImage`.
 | `PPSSPPUnitTest ALL` | GitHub Actions | No |
 | AppImage extraction, payload, assets, SHA-256 | GitHub Actions | No |
 | `ldd` closure and no bundled Mesa/ICD | GitHub Actions | No |
+| No bundled libstdc++/libgcc_s/zlib | GitHub Actions | No |
 | Startup with OpenGL under Xvfb + Mesa llvmpipe | GitHub Actions | No (software GL) |
 | OpenGL 4.2 capability of the real Bay Trail GPU | N2807 host (`glxinfo`) | Yes |
+| AppImage startup on physical N2807 (OpenGL) | N2807, manual | Yes, pass |
 | Actual game rendering/audio/controls/performance on N2807 | Pending user run | Yes |
 
 The Xvfb test is explicitly a **software-rendering CI smoke test**. It does not
