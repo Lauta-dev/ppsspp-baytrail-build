@@ -1,0 +1,316 @@
+name: Build BayTrail AppImage
+
+# This repository only contains build orchestration. The PPSSPP source is
+# cloned inside the GitHub-hosted runner and is never committed or uploaded.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream PPSSPP tag (validated: v1.16.6)"
+        required: true
+        default: "v1.16.6"
+        type: string
+      allow_untested_tag:
+        description: "Allow tags other than v1.16.6 (build config is only validated for v1.16.6)"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baytrail-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/hrydgard/ppsspp.git
+  VALIDATED_TAG: v1.16.6
+  # Pinned AppImage packaging tool. SHA-256 is verified before use.
+  APPIMAGETOOL_VERSION: "1.9.1"
+  APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+  APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+  ARCH_FLAGS: "-march=silvermont -mtune=silvermont"
+
+jobs:
+  build:
+    name: PPSSPP ${{ inputs.tag }} / Ubuntu 22.04 x86_64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out orchestration repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate request
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+          ALLOW_UNTESTED_TAG: ${{ inputs.allow_untested_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p logs dist tools
+          if ! [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::Invalid tag '$REQUESTED_TAG'. Expected something like v1.16.6."
+            exit 1
+          fi
+          if [[ "$REQUESTED_TAG" != "$VALIDATED_TAG" && "$ALLOW_UNTESTED_TAG" != "true" ]]; then
+            echo "::error::This pipeline is validated only for $VALIDATED_TAG. Re-run with allow_untested_tag=true to try $REQUESTED_TAG."
+            exit 1
+          fi
+          VERSION="${REQUESTED_TAG#v}"
+          APPIMAGE_NAME="PPSSPP-${VERSION}-BayTrail-x86_64.AppImage"
+          {
+            echo "TAG=$REQUESTED_TAG"
+            echo "VERSION=$VERSION"
+            echo "APPIMAGE_NAME=$APPIMAGE_NAME"
+          } >> "$GITHUB_ENV"
+          echo "Requested tag: $REQUESTED_TAG"
+          echo "Version: $VERSION"
+          echo "AppImage: $APPIMAGE_NAME"
+
+      - name: Clone PPSSPP and initialize submodules
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          SRC_DIR="$RUNNER_TEMP/ppsspp-src"
+          rm -rf "$SRC_DIR"
+          git clone --depth 1 --branch "$REQUESTED_TAG" "$UPSTREAM_REPO" "$SRC_DIR" \
+            2>&1 | tee logs/clone.log
+          UPSTREAM_COMMIT="$(git -C "$SRC_DIR" rev-parse HEAD)"
+          UPSTREAM_COMMIT_DATE="$(git -C "$SRC_DIR" show -s --format=%cI HEAD)"
+          {
+            echo "SRC_DIR=$SRC_DIR"
+            echo "UPSTREAM_COMMIT=$UPSTREAM_COMMIT"
+            echo "UPSTREAM_COMMIT_DATE=$UPSTREAM_COMMIT_DATE"
+          } >> "$GITHUB_ENV"
+          echo "Upstream tag:    $REQUESTED_TAG"
+          echo "Upstream commit: $UPSTREAM_COMMIT"
+          echo "Commit date:     $UPSTREAM_COMMIT_DATE"
+          git -C "$SRC_DIR" submodule update --init --recursive --jobs 4 \
+            2>&1 | tee logs/submodules.log
+          echo "Submodule status:"
+          git -C "$SRC_DIR" submodule status | tee logs/submodules-status.log
+
+      - name: Verify upstream layout, options and backend enum
+        run: |
+          set -euo pipefail
+          bash scripts/verify-upstream.sh "$SRC_DIR" "$TAG" | tee logs/upstream-verification.log
+
+      - name: Install build and packaging dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git curl ca-certificates \
+            libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev libglu1-mesa-dev \
+            libx11-dev libxext-dev libfontconfig1-dev libpng-dev zlib1g-dev \
+            libasound2-dev libudev-dev \
+            xvfb mesa-utils file binutils squashfs-tools jq \
+            2>&1 | tee logs/apt.log
+          {
+            echo "=== Toolchain ==="
+            gcc --version | head -1
+            g++ --version | head -1
+            cmake --version | head -1
+            ninja --version
+            ldd --version | head -1
+            echo
+            echo "=== gcc -march=silvermont target selection ==="
+            gcc -Q -march=silvermont --help=target 2>/dev/null \
+              | grep -E '^  -m(arch|tune|avx|avx2|sse4|sse3|ssse3)' || true
+          } | tee logs/toolchain.log
+
+      - name: Configure Release build for Silvermont
+        run: |
+          set -euo pipefail
+          cmake -S "$SRC_DIR" -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_INSTALL_PREFIX=/opt/ppsspp-appimage \
+            -DCMAKE_C_FLAGS="$ARCH_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$ARCH_FLAGS" \
+            -DUSING_QT_UI=OFF \
+            -DHEADLESS=OFF \
+            -DUNITTEST=ON \
+            -DUSING_GLES2=OFF \
+            -DUSING_EGL=OFF \
+            -DUSING_FBDEV=OFF \
+            -DUSE_FFMPEG=ON \
+            -DUSE_SYSTEM_FFMPEG=OFF \
+            -DUSE_SYSTEM_LIBSDL2=ON \
+            -DUSE_SYSTEM_LIBPNG=ON \
+            -DUSE_SYSTEM_LIBZIP=OFF \
+            -DUSE_SYSTEM_ZSTD=OFF \
+            -DUSE_SYSTEM_MINIUPNPC=OFF \
+            -DUSE_SYSTEM_SNAPPY=OFF \
+            -DUSE_DISCORD=ON \
+            -DUSE_MINIUPNPC=ON \
+            -DUSE_ARMIPS=ON \
+            2>&1 | tee logs/configure.log
+          echo
+          echo "=== Effective compiler flags from CMake cache ==="
+          grep -E '^CMAKE_(C|CXX)_FLAGS' build/CMakeCache.txt | tee logs/cmake-flags.log
+
+      - name: Build Release
+        run: |
+          set -euo pipefail
+          cmake --build build --parallel "$(nproc)" 2>&1 | tee logs/build.log
+          ls -lh build/PPSSPPSDL build/PPSSPPUnitTest | tee logs/binaries.log
+          file build/PPSSPPSDL | tee -a logs/binaries.log
+
+      - name: Verify Silvermont flags in every compile unit
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-compile-flags.py build/compile_commands.json \
+            | tee logs/compile-flags.log
+
+      - name: Verify version and run unit tests
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION_OUT="$(./build/PPSSPPSDL --version)"
+          echo "PPSSPPSDL --version: $VERSION_OUT" | tee logs/version.log
+          if [[ "$VERSION_OUT" != "$REQUESTED_TAG" ]]; then
+            echo "::error::Unexpected version '$VERSION_OUT' (expected '$REQUESTED_TAG')"
+            exit 1
+          fi
+          cd "$SRC_DIR"
+          set +e
+          "$GITHUB_WORKSPACE/build/PPSSPPUnitTest" ALL 2>&1 | tee "$GITHUB_WORKSPACE/logs/unittest.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::PPSSPPUnitTest failed with exit code $rc"
+            exit "$rc"
+          fi
+
+      - name: Record binary ABI and glibc requirements
+        run: |
+          set -euo pipefail
+          {
+            echo "=== Binary ==="
+            file build/PPSSPPSDL
+            echo
+            echo "=== Required glibc symbol versions (highest) ==="
+            objdump -T build/PPSSPPSDL \
+              | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' \
+              | sort -Vu | tail -5
+            echo
+            echo "=== Required GLIBCXX/CXXABI symbol versions (highest) ==="
+            objdump -T build/PPSSPPSDL \
+              | grep -oE '(GLIBCXX|CXXABI)_[0-9]+\.[0-9]+(\.[0-9]+)?' \
+              | sort -Vu | tail -5
+            echo
+            echo "=== Dynamic dependencies at build time ==="
+            ldd build/PPSSPPSDL
+            echo
+            echo "=== RPATH/RUNPATH ==="
+            readelf -d build/PPSSPPSDL | grep -E 'RPATH|RUNPATH' || echo "none"
+          } | tee logs/abi.log
+
+      - name: Package AppImage
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 -o tools/appimagetool "$APPIMAGETOOL_URL" \
+            2>&1 | tee logs/appimagetool-download.log
+          echo "$APPIMAGETOOL_SHA256  tools/appimagetool" | sha256sum -c - \
+            | tee logs/appimagetool-checksum.log
+          chmod +x tools/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 ./tools/appimagetool --version \
+            2>&1 | tee logs/appimagetool-version.log
+          bash scripts/package-appimage.sh \
+            "$PWD/build" "$SRC_DIR" "$VERSION" "$PWD/dist" "$PWD/tools/appimagetool" \
+            2>&1 | tee logs/package.log
+          ls -lh "dist/$APPIMAGE_NAME" | tee logs/artifact-size.log
+
+      - name: Verify AppImage portability, assets and OpenGL startup
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/verify-appimage.sh \
+            "dist/$APPIMAGE_NAME" "$REQUESTED_TAG" "$PWD/logs" \
+            2>&1 | tee logs/appimage-verification.log
+
+      - name: Write build info summary
+        run: |
+          set -euo pipefail
+          SHA256="$(cut -d' ' -f1 "dist/$APPIMAGE_NAME.sha256")"
+          SIZE="$(stat -c %s "dist/$APPIMAGE_NAME")"
+          echo "APPIMAGE_SHA256=$SHA256" >> "$GITHUB_ENV"
+          echo "APPIMAGE_SIZE=$SIZE" >> "$GITHUB_ENV"
+          {
+            echo "PPSSPP BayTrail AppImage build"
+            echo "==============================="
+            echo "upstream_repo=$UPSTREAM_REPO"
+            echo "upstream_tag=$TAG"
+            echo "upstream_commit=$UPSTREAM_COMMIT"
+            echo "upstream_commit_date=$UPSTREAM_COMMIT_DATE"
+            echo "runner_os=$ImageOS $ImageVersion"
+            echo "runner_kernel=$(uname -a)"
+            echo "gcc=$(gcc --version | head -1)"
+            echo "cmake=$(cmake --version | head -1)"
+            echo "arch_flags=$ARCH_FLAGS"
+            echo "build_type=Release (upstream appends -O2; effective optimization is -O2)"
+            echo "lto=disabled"
+            echo "appimagetool=$APPIMAGETOOL_VERSION"
+            echo "appimagetool_sha256=$APPIMAGETOOL_SHA256"
+            echo "appimage=$APPIMAGE_NAME"
+            echo "appimage_sha256=$SHA256"
+            echo "appimage_size_bytes=$SIZE"
+            echo "graphics_backend_default=OPENGL (GPUBackend::OPENGL = 0, Linux DefaultGPUBackend)"
+            echo "mesa_or_gpu_drivers_bundled=no"
+            echo "physical_n2807_test=pending"
+            echo
+            cat logs/toolchain.log
+            echo
+            cat logs/abi.log
+          } > "dist/BUILD_INFO.txt"
+          cat "dist/BUILD_INFO.txt"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PPSSPP-${{ env.VERSION }}-BayTrail-x86_64
+          path: |
+            dist/${{ env.APPIMAGE_NAME }}
+            dist/${{ env.APPIMAGE_NAME }}.sha256
+            dist/BUILD_INFO.txt
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 30
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ env.VERSION }}-${{ github.run_id }}
+          path: logs/
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 30
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## PPSSPP ${TAG} BayTrail AppImage"
+            echo
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Upstream commit | \`${UPSTREAM_COMMIT:-unknown}\` |"
+            echo "| Runner | \`ubuntu-22.04\` |"
+            echo "| Flags | \`${ARCH_FLAGS}\` |"
+            echo "| Artifact | \`${APPIMAGE_NAME:-not built}\` |"
+            if [[ -n "${APPIMAGE_SHA256:-}" ]]; then
+              echo "| SHA-256 | \`${APPIMAGE_SHA256}\` |"
+              echo "| Size | ${APPIMAGE_SIZE} bytes |"
+            fi
+            echo
+            echo "Source was cloned and built only inside the runner; no PPSSPP source is stored in this repository or in the artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
