@@ -61,6 +61,11 @@ If FUSE is unavailable, use `--appimage-extract-and-run` or extract it:
 - `ldd` dependency closure and absence of bundled Mesa/OpenGL/Vulkan/DRI drivers;
 - OpenGL startup under Xvfb with Mesa llvmpipe (software GL, not the N2807 GPU).
 
+The source is cloned fresh on every run, but compiled objects are reused through
+`ccache` + `actions/cache` when the tag, workflow and scripts are unchanged, so
+reruns do not recompile the whole emulator. The cache never contains PPSSPP
+source or the artifact. See [BUILD_CONFIG.md](BUILD_CONFIG.md#41-compiler-cache-ccache).
+
 See [BUILD_CONFIG.md](BUILD_CONFIG.md) for the full rationale and
 [BUILD_REPORT.md](BUILD_REPORT.md) for the actual run, checksums and test
 results. Physical N2807 gameplay/performance testing remains a user-side test.

@@ -130,6 +130,29 @@ decided at runtime from `cpu_info.bAVX` (see `Core/MIPS/x86/X64IRCompFPU.cpp`),
 not from the compile-time `-march`; the N2807 reports no AVX, while the JIT and
 IR JIT remain available. No JIT/interpreter option is disabled.
 
+## 4.1 Compiler cache (ccache)
+
+Repeated runs reuse compiled objects through `ccache` and `actions/cache`:
+
+- The upstream source is **still cloned fresh on every run**. Only compiler
+  outputs are cached; no PPSSPP source or built AppImage is stored in the cache.
+- CMake uses `CMAKE_C_COMPILER_LAUNCHER=ccache` and
+  `CMAKE_CXX_COMPILER_LAUNCHER=ccache`; compilation flags are unchanged.
+- `CCACHE_DIR` is `$GITHUB_WORKSPACE/.ccache`, `CCACHE_MAXSIZE=2G`, and
+  `CCACHE_COMPILERCHECK=content` so entries are validated against the exact
+  compiler binaries.
+- `actions/cache/restore` runs before configuring with key
+  `ccache-<os>-<tag>-<hash of workflow + scripts>`. The key changes when flags
+  or build logic change, and `restore-keys` allow a warm start otherwise.
+- The cache is saved with `actions/cache/save` right after the build, even if a
+  later test fails, so a failing packaging step does not force a full rebuild.
+- ccache validates each entry against the compiler content and full command
+  line; a stale entry is a miss, not a wrong object. The produced binary is
+  therefore equivalent to a clean build with the same toolchain and flags.
+- First run after a key change is cold (full compile); subsequent runs report
+  hit/miss counts in `logs/ccache-stats.log`.
+
+
 ## 5. Graphics backend selection (no patch)
 
 Upstream `Core/ConfigValues.h` at `v1.16.6`:

@@ -31,6 +31,10 @@ env:
   APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
   APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
   ARCH_FLAGS: "-march=silvermont -mtune=silvermont"
+  # Compiler cache only. The upstream source is still cloned fresh every run.
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   build:
@@ -103,7 +107,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config git curl ca-certificates \
+            build-essential cmake ninja-build ccache pkg-config git curl ca-certificates \
             libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev libglu1-mesa-dev \
             libx11-dev libxext-dev libfontconfig1-dev libpng-dev zlib1g-dev \
             libasound2-dev libudev-dev \
@@ -115,6 +119,7 @@ jobs:
             g++ --version | head -1
             cmake --version | head -1
             ninja --version
+            ccache --version | head -1
             ldd --version | head -1
             echo
             echo "=== gcc -march=silvermont target selection ==="
@@ -122,13 +127,32 @@ jobs:
               | grep -E '^  -m(arch|tune|avx|avx2|sse4|sse3|ssse3)' || true
           } | tee logs/toolchain.log
 
+      - name: Restore compiler cache
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          # The source is still cloned fresh. Only compiled objects are reused.
+          # The key follows the workflow/scripts, tag and OS; restore-keys allow
+          # a warm start when flags change, and ccache itself revalidates each
+          # object against compiler content and command line before using it.
+          key: ccache-${{ runner.os }}-${{ inputs.tag }}-${{ hashFiles('.github/workflows/build.yml', 'scripts/**') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ inputs.tag }}-
+            ccache-${{ runner.os }}-
+
       - name: Configure Release build for Silvermont
         run: |
           set -euo pipefail
+          mkdir -p "$CCACHE_DIR"
+          ccache --zero-stats
+          ccache --show-config | tee logs/ccache-config.log
           cmake -S "$SRC_DIR" -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_INSTALL_PREFIX=/opt/ppsspp-appimage \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_C_FLAGS="$ARCH_FLAGS" \
             -DCMAKE_CXX_FLAGS="$ARCH_FLAGS" \
             -DUSING_QT_UI=OFF \
@@ -159,6 +183,21 @@ jobs:
           cmake --build build --parallel "$(nproc)" 2>&1 | tee logs/build.log
           ls -lh build/PPSSPPSDL build/PPSSPPUnitTest | tee logs/binaries.log
           file build/PPSSPPSDL | tee -a logs/binaries.log
+
+      - name: Report ccache statistics
+        if: always()
+        run: |
+          set -euo pipefail
+          ccache --show-stats --verbose 2>&1 | tee logs/ccache-stats.log
+
+      - name: Save compiler cache
+        # Save even when a later test fails: the compiled objects are still
+        # valid and avoid recompiling everything on the next run.
+        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
 
       - name: Verify Silvermont flags in every compile unit
         run: |
