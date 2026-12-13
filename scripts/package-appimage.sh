@@ -61,10 +61,10 @@ is_host_library() {
 		libGL.so.*|libGLU.so.*|libEGL.so.*|libGLX.so.*|libGLdispatch.so.*|libOpenGL.so.*|libglapi.so.*|libgbm.so.*|libdrm.so.*|libvulkan.so.*|libGLESv2.so.*|libGLESv1_CM.so.*)
 			return 0 ;;
 		# X11 / Wayland client libraries (host desktop)
-		libX11.so.*|libX11-xcb.so.*|libXext.so.*|libXau.so.*|libXdmcp.so.*|libxcb*.so.*|libXrandr.so.*|libXi.so.*|libXfixes.so.*|libXcursor.so.*|libXrender.so.*|libXss.so.*|libwayland-*.so.*|libxkbcommon*.so.*)
+		libX*.so.*|libxcb*.so.*|libwayland-*.so.*|libxkbcommon*.so.*)
 			return 0 ;;
 		# Audio stack
-		libasound.so.*|libpulse*.so.*|libjack.so.*|libpipewire*.so.*)
+		libasound.so.*|libpulse*|libjack.so.*|libpipewire*.so.*)
 			return 0 ;;
 		# System services / desktop base
 		libdbus-1.so.*|libsystemd.so.*|libudev.so.*|libselinux.so.*|libmount.so.*|libblkid.so.*|libusb-1.0.so.*|libcap.so.*|libffi.so.*|libdecor-*.so.*)
@@ -76,6 +76,9 @@ is_host_library() {
 	return 1
 }
 
+# Follow only each ELF's direct NEEDED entries. Using flattened `ldd` output
+# would also pull transitive dependencies of host-provided libraries (for
+# example PulseAudio private helpers), mixing host and bundled audio stacks.
 declare -A COPIED=()
 QUEUE=("$APPDIR/usr/bin/PPSSPPSDL")
 COUNT=0
@@ -83,29 +86,36 @@ while ((${#QUEUE[@]} > 0)); do
 	ELF="${QUEUE[0]}"
 	QUEUE=("${QUEUE[@]:1}")
 
-	if ldd "$ELF" 2>/dev/null | grep -q 'not found'; then
+	LDD_OUT="$(ldd "$ELF" 2>/dev/null || true)"
+	if grep -q 'not found' <<< "$LDD_OUT"; then
 		echo "ERROR: unresolved dependency while deploying $ELF:" >&2
-		ldd "$ELF" >&2 || true
+		echo "$LDD_OUT" >&2
 		exit 1
 	fi
 
-	while IFS= read -r LIB; do
-		[[ -n "$LIB" ]] || continue
-		BASE="$(basename "$LIB")"
-		if is_host_library "$BASE"; then
-			echo "host-provided: $BASE"
+	while IFS= read -r NEEDED; do
+		[[ -n "$NEEDED" ]] || continue
+		if is_host_library "$NEEDED"; then
+			echo "host-provided: $NEEDED"
 			continue
 		fi
-		if [[ -n "${COPIED[$BASE]:-}" ]]; then
+		if [[ -n "${COPIED[$NEEDED]:-}" ]]; then
 			continue
 		fi
-		cp -L "$LIB" "$APPDIR/usr/lib/$BASE"
-		chmod 0644 "$APPDIR/usr/lib/$BASE"
-		COPIED[$BASE]=1
-		QUEUE+=("$APPDIR/usr/lib/$BASE")
+		LIB_PATH="$(awk -v n="$NEEDED" '$1 == n && $2 == "=>" {print $3}' <<< "$LDD_OUT")"
+		if [[ -z "$LIB_PATH" || "$LIB_PATH" == "not" || ! -f "$LIB_PATH" ]]; then
+			echo "ERROR: could not resolve $NEEDED while deploying $ELF" >&2
+			echo "$LDD_OUT" >&2
+			exit 1
+		fi
+		cp -L "$LIB_PATH" "$APPDIR/usr/lib/$NEEDED"
+		chmod 0644 "$APPDIR/usr/lib/$NEEDED"
+		COPIED[$NEEDED]=1
+		QUEUE+=("$APPDIR/usr/lib/$NEEDED")
 		COUNT=$((COUNT + 1))
-		echo "bundled: $BASE <- $LIB"
-	done < <(ldd "$ELF" 2>/dev/null | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\// {print $1}')
+		echo "bundled: $NEEDED <- $LIB_PATH"
+	done < <(readelf -d "$ELF" 2>/dev/null \
+		| sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
 done
 
 if ((COUNT == 0)); then

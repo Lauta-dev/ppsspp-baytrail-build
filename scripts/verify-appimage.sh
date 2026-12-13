@@ -99,8 +99,13 @@ INI="$(find "$SMOKE_HOME" -path '*/PSP/SYSTEM/ppsspp.ini' -print -quit || true)"
 if [[ -n "$INI" ]]; then
 	echo "Config written to: $INI"
 	grep -E '^(GraphicsBackend|FailedGraphicsBackends)' "$INI" | tee -a "$LOGDIR/appimage-opengl-evidence.log"
-	grep -q 'GraphicsBackend = OPENGL' "$INI" || fail "saved config does not select the OpenGL backend"
-	echo "OK: fresh profile selected OpenGL (no silent Vulkan selection)"
+	# v1.16.6 serializes this enum as "0 (OPENGL)".
+	grep -Eq '^GraphicsBackend = 0( \(OPENGL\))?$' "$INI" \
+		|| fail "saved config does not select the OpenGL backend"
+	echo "OK: fresh profile selected OpenGL (backend 0, no silent Vulkan selection)"
+	if grep -q '^FailedGraphicsBackends = OPENGL$' "$INI"; then
+		echo "NOTE: upstream's crash-detection marker is present because the smoke process was killed before its 10-frame clear; it is created at startup, is not shipped in the AppImage, and is cleared during normal rendering."
+	fi
 else
 	echo "WARN: ppsspp.ini was not flushed before timeout; backend selection remains verified by enum/default checks and GL startup"
 fi
